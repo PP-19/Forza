@@ -9,18 +9,30 @@ FH6_LIVERY_HEADER = Path(r"数据块/FH6_Livery_Header.bin").read_bytes()
 
 # 解压并返回数据
 def unzip(path):
+    """解压一个"8字节头 + zlib块"格式的文件（自动兼容单块/多块）"""
     raw = open(path, 'rb').read()
 
-    # 读取头部两个uint32
-    # comp_size = struct.unpack_from('<I', raw, 0)[0]
-    # decomp_size = struct.unpack_from('<I', raw, 4)[0]
-    # print(f"压缩大小:   {comp_size}")
-    # print(f"解压后大小: {decomp_size}")
+    off = 0
+    out = bytearray()
+    block_i = 0
+    while off < len(raw):
+        comp_size, decomp_size = struct.unpack_from('<II', raw, off)
+        print(f"第{block_i}块  压缩大小: {comp_size}  解压后大小: {decomp_size}")
 
-    # 从偏移8开始解压
-    unzipped_data = zlib.decompress(raw[8:])
+        payload = raw[off + 8: off + 8 + comp_size]
+        chunk = zlib.decompress(payload)
 
-    return unzipped_data
+        if len(chunk) != decomp_size:
+            raise ValueError(
+                f"第{block_i}块解压长度不匹配：头部说 {decomp_size}，实际 {len(chunk)}"
+            )
+
+        out += chunk
+        off += 8 + comp_size
+        block_i += 1
+
+    print(f"共 {block_i} 块，解压后总大小: {len(out)}")
+    return bytes(out)
 
 # 分析解压后的涂装数据（直接接收解压后的涂装数据作为参数）
 def analyze_data(unzipped_data):
@@ -91,16 +103,28 @@ def analyze_data(unzipped_data):
         'unzipped_data': unzipped_data  # 完整解压数据
     }
 
-# 压缩回去
-def zipit(data):
-    recompressed = zlib.compress(bytes(data), level=6)
+# 压缩数据，接收 data 返回 data，！！FM8的 page_size 为 32768 ，其他的默认！！
+def zipit(data, page_size=None, level=6):
+    """压缩回 "8字节头 + zlib块" 格式（自动支持单块/多页）"""
+    data = bytes(data)
+    out = bytearray()
 
-    # 重建文件数据
-    new_data = struct.pack('<I', len(recompressed))
-    new_data += struct.pack('<I', len(data))
-    new_data += recompressed
+    if page_size is None:
+        # 单块模式
+        recompressed = zlib.compress(data, level=level)
+        out += struct.pack('<II', len(recompressed), len(data))
+        out += recompressed
+    else:
+        # 多页模式：按 page_size 切块，每块单独压缩
+        off = 0
+        while off < len(data):
+            chunk = data[off: off + page_size]
+            recompressed = zlib.compress(chunk, level=level)
+            out += struct.pack('<II', len(recompressed), len(chunk))
+            out += recompressed
+            off += page_size
 
-    return new_data
+    return bytes(out)
 
 
 # 定义允许的 game 参数类型，输入游戏自动转换为可用文件
@@ -185,7 +209,7 @@ def convert_livery(livery_file, target_game: GameType, carid=None):
 
 if __name__ == "__main__":
     convert_livery(
-        livery_file=r"E:\待整理涂装\FM7_2533274953956484_2535_7482104930182893569",
+        livery_file=r"C:\XboxGames\GameSave\pgs\u_2535438049816980_16D460\296\ContainersRoot\Livery_0247_20260715141558\FM8_2533274963089594_2422_7482082456460333057",
         target_game='FH6',
         carid=None
     )

@@ -136,14 +136,12 @@ def zipit(data,path):
 
 # 使用示例
 if __name__ == '__main__':
-    data_path = r"E:\forza涂装测试\FM8_2533274963089594_2009_7482082447492911105"
+    data_path = r"E:\C_livery"
     unzip_data = unzip(data_path)
     save_data(unzip_data,data_path)
-    # analyze_data(unzip_data)
 
-    # file_path = r"E:\forza涂装测试\FH6涂装1533"
-    # with open(file_path, "rb") as f:
+    # with open(data_path, "rb") as f:
     #     datafile = f.read()
-    #     zipit(datafile,file_path)
-    # unzip_data = unzip(file_path)
+    #     zipit(datafile,data_path)
+    # unzip_data = unzip(data_path)
     # analyze_data(unzip_data)

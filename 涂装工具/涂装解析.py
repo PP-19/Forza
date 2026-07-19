@@ -2,21 +2,65 @@ import zlib,struct
 
 # 解压数据，接收 data 返回 data
 def unzip(data):
-    # 从偏移8开始解压
-    unzipped_data = zlib.decompress(data[8:])
+    """解压一个"8字节头 + zlib块"格式的文件（自动兼容单块/多块）"""
+    off = 0
+    out = bytearray()
+    block_i = 0
+    while off < len(data):
+        comp_size, decomp_size = struct.unpack_from('<II', data, off)
+        # print(f"第{block_i}块  压缩大小: {comp_size}  解压后大小: {decomp_size}")
 
-    return unzipped_data
+        payload = data[off + 8: off + 8 + comp_size]
+        chunk = zlib.decompress(payload)
 
-# 压缩数据，接收 data 返回 data
-def zipit(data):
-    recompressed = zlib.compress(bytes(data), level=6)
+        if len(chunk) != decomp_size:
+            raise ValueError(
+                f"第{block_i}块解压长度不匹配：头部说 {decomp_size}，实际 {len(chunk)}"
+            )
 
-    # 重建文件数据
-    new_data = struct.pack('<I', len(recompressed))
-    new_data += struct.pack('<I', len(data))
-    new_data += recompressed
+        out += chunk
+        off += 8 + comp_size
+        block_i += 1
 
-    return new_data
+    # print(f"共 {block_i} 块，解压后总大小: {len(out)}")
+    return bytes(out)
+
+# 压缩数据，接收 data 返回 data，！！FM8的 page_size 为 32768 ，其他的默认！！
+def zipit(data, page_size=None, level=6):
+    """压缩回 "8字节头 + zlib块" 格式（自动支持单块/多页）"""
+    data = bytes(data)
+    out = bytearray()
+
+    if page_size is None:
+        # 单块模式
+        recompressed = zlib.compress(data, level=level)
+        out += struct.pack('<II', len(recompressed), len(data))
+        out += recompressed
+    else:
+        # 多页模式：按 page_size 切块，每块单独压缩
+        off = 0
+        while off < len(data):
+            chunk = data[off: off + page_size]
+            recompressed = zlib.compress(chunk, level=level)
+            out += struct.pack('<II', len(recompressed), len(chunk))
+            out += recompressed
+            off += page_size
+
+    return bytes(out)
+
+# 车漆数据块，FM8版本
+class PaintBlockFM8:
+    def __init__(self, data: bytes):
+        if len(data) != 40:
+            raise ValueError("PaintBlock 必须是40字节")
+
+        self.raw = bytearray(data)
+
+        # 主副色RGBA及启用标识数据
+        self.color = self.raw[3:13]
+
+        # 不明数据及材质数据，前4个似乎表示整个车漆图层是否启用，后4个为材质数据
+        self.material = self.raw[28:36]
 
 
 # 分析解压后的涂装数据（直接接收解压后的涂装数据作为参数）
@@ -26,47 +70,68 @@ def analyze_data(unzipped_data):
     car_id_raw = struct.unpack_from('<I', unzipped_data, 0x10)[0]
     carid = "%04d" % car_id_raw # carid补0
 
-    # 动态扫描 yrvl 块
-    yrvl_offset = None
-    for i in range(len(unzipped_data) - 4):
-        if unzipped_data[i:i + 4] == b'yrvl':
-            yrvl_offset = i
-            break
-
-    if yrvl_offset is None:
-        raise ValueError("未找到 yrvl 块")
+    # 扫描第一个yrvl位置
+    yrvl_sig = b'yrvl'
+    yrvl_1_offset = unzipped_data.find(yrvl_sig)
+    if yrvl_1_offset == -1:
+        raise ValueError("错误：涂装文件中未找到第1个 yrvl 特征码")
 
     # 通过一些特征判断是第几代游戏
-    if yrvl_offset > 0x19:
-        if yrvl_offset > 0x1A:
+    game_version_byte = unzipped_data[yrvl_1_offset + 4:yrvl_1_offset + 5]
+    if game_version_byte == b'\x06':
+        game_version = 'FH3'
+    elif game_version_byte == b'\x07':
+        game_version = 'FM7'
+    elif game_version_byte == b'\x11':
+        game_version = 'FH4'
+    elif game_version_byte == b'\x12':
+        game_version = 'FH5'
+    elif game_version_byte == b'\x13':
+        if yrvl_1_offset > 0x19:
             game_version = 'FM8'
         else:
             game_version = 'FH6'
     else:
-        game_version_offset = yrvl_offset + 4
-        game_version_byte = unzipped_data[game_version_offset:game_version_offset + 1]
-        if game_version_byte == b'\x06':
-            game_version = 'FH3'
-        elif game_version_byte == b'\x07':
-            game_version = 'FM7'
-        elif game_version_byte == b'\x11':
-            game_version = 'FH4'
-        elif game_version_byte == b'\x12':
-            game_version = 'FH5'
-        else:
-            raise ValueError("未识别游戏版本")
+        raise ValueError("未识别游戏版本")
 
-    xuid_offset = yrvl_offset + 8
+    # 获取xuid信息
+    xuid_offset = yrvl_1_offset + 8
     xuid = struct.unpack_from('<Q', unzipped_data, xuid_offset)[0]
 
-    # 动态扫描 gyvl 块（涂装图层数据）
-    gyvl_offset = None
-    for i in range(len(unzipped_data) - 4):
-        if unzipped_data[i:i + 4] == b'gyvl':
-            gyvl_offset = i
-            break
-    if gyvl_offset is None:
-        raise ValueError("未找到 gyvl 块")
+    # 动态扫描 gyvl 位置（涂装图层数据起始）
+    gyvl_sig = b'gyvl'
+    gyvl_offset = unzipped_data.find(gyvl_sig)
+    if gyvl_offset == -1:
+        raise ValueError("错误：涂装文件中未找到 gyvl 特征码")
+
+    # 扫描第2个yrvl位置（gyvl之后第一个yrvl）
+    yrvl_2_offset = unzipped_data.find(yrvl_sig, gyvl_offset)
+    if yrvl_2_offset == -1:
+        raise ValueError("错误：涂装文件中未第2个 yrvl 特征码")
+
+    # gyvl-yrvl 两者之间为贴花数据，完整提取（包含gyvl，不包含yrvl）
+    decal_data = unzipped_data[gyvl_offset: yrvl_2_offset]
+    # print(f"完成：提取 gyvl - yrvl 完整数据（包含gyvl，不包含yrvl），大小为 {len(extracted_data)} 字节")
+
+    # 获取车漆数据
+    # 先找到第三个yrvl
+    yrvl_3_offset = unzipped_data.find(yrvl_sig, yrvl_2_offset + 1)
+    if yrvl_3_offset == -1:
+        raise ValueError("错误：涂装文件中未找到第3个 yrvl 特征码")
+
+    paint_start = yrvl_3_offset + 4  # 漆面数据开始位置
+    paint_blocks = []
+
+    # for i in range(34):
+    #     offset = paint_start + i * 40
+    #     block = PaintBlockFM8(unzipped_data[offset:offset + 40])
+    #     paint_blocks.append(block)
+
+    offset_temp = paint_start
+    while offset_temp + 40 <= len(unzipped_data):
+        block = PaintBlockFM8(unzipped_data[offset_temp:offset_temp + 40])
+        paint_blocks.append(block)
+        offset_temp += 40
 
     # 返回信息
     info_dict =  {
@@ -76,15 +141,17 @@ def analyze_data(unzipped_data):
         'xuid': xuid, # 创建者xuid
         'xuid_offset': xuid_offset,  # 创建者xuid位置
         'game_version': game_version, # 适用游戏
-        'yrvl_offset': yrvl_offset, # yrvl(第1个)位置
+        'yrvl_1_offset': yrvl_1_offset, # yrvl(第1个)位置
         'gyvl_offset': gyvl_offset, # gyvl位置
+        'decal_data': decal_data, # 提取的涂装贴花数据
+        'paint_blocks': paint_blocks,  # 提取的车漆数据块，共34个
         'unzipped_data': unzipped_data  # 完整解压数据
     }
 
     return info_dict
 
 if __name__ == '__main__':
-    path = r"E:\待整理涂装\FH3_2535438049816980_1281_7482257467439583233"
+    path = r"E:\forza涂装测试\FM8_2533274963089594_2009_7482082447492911105 - 副本"
     raw_data = open(path, 'rb').read()
     unzip_data = unzip(raw_data)
 
