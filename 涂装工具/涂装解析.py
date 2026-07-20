@@ -62,6 +62,10 @@ class PaintBlockFM8:
         # 不明数据及材质数据，前4个似乎表示整个车漆图层是否启用，后4个为材质数据
         self.material = self.raw[28:36]
 
+        # FH6车漆块为 27个字节 = 8固定部位标识 + "02" + 10主副色 + 8不明数据及材质数据
+        # 因此直接提取所需的后18个字节
+        self.color_and_material = self.color + self.material
+
 
 # 分析解压后的涂装数据（直接接收解压后的涂装数据作为参数）
 def analyze_data(unzipped_data):
