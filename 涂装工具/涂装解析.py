@@ -81,16 +81,21 @@ def analyze_data(unzipped_data):
         raise ValueError("错误：涂装文件中未找到第1个 yrvl 特征码")
 
     # 通过一些特征判断是第几代游戏
-    game_version_byte = unzipped_data[yrvl_1_offset + 4:yrvl_1_offset + 5]
-    if game_version_byte == b'\x06':
+    judge_byte = unzipped_data[yrvl_1_offset + 4:yrvl_1_offset + 5]
+    if judge_byte == b'\x05':
+        game_version = 'FM5'
+    elif judge_byte == b'\x06':
         game_version = 'FH3'
-    elif game_version_byte == b'\x07':
+    elif judge_byte == b'\x07':
         game_version = 'FM7'
-    elif game_version_byte == b'\x11':
-        game_version = 'FH4'
-    elif game_version_byte == b'\x12':
+    elif judge_byte == b'\x11':
+        if unzipped_data[-4:] == b"yrvl":
+            game_version = 'FH4'
+        else:
+            game_version = 'FH5'
+    elif judge_byte == b'\x12':
         game_version = 'FH5'
-    elif game_version_byte == b'\x13':
+    elif judge_byte == b'\x13':
         if yrvl_1_offset > 0x19:
             game_version = 'FM8'
         else:
@@ -126,16 +131,18 @@ def analyze_data(unzipped_data):
     paint_start = yrvl_3_offset + 4  # 漆面数据开始位置
     paint_blocks = []
 
-    # for i in range(34):
-    #     offset = paint_start + i * 40
-    #     block = PaintBlockFM8(unzipped_data[offset:offset + 40])
-    #     paint_blocks.append(block)
+    if game_version != 'FH6':
+        offset_temp = paint_start
+        while offset_temp + 40 <= len(unzipped_data):
+            block = PaintBlockFM8(unzipped_data[offset_temp:offset_temp + 40])
+            paint_blocks.append(block)
+            offset_temp += 40
 
-    offset_temp = paint_start
-    while offset_temp + 40 <= len(unzipped_data):
-        block = PaintBlockFM8(unzipped_data[offset_temp:offset_temp + 40])
-        paint_blocks.append(block)
-        offset_temp += 40
+        if len(paint_blocks) == 20:
+            game_version = 'FH2'
+
+    # 提取yrvl2与yrvl3之间的贴花计数区
+    decal_count = unzipped_data[yrvl_2_offset + 4:yrvl_2_offset + 28]
 
     # 返回信息
     info_dict =  {
@@ -148,14 +155,15 @@ def analyze_data(unzipped_data):
         'yrvl_1_offset': yrvl_1_offset, # yrvl(第1个)位置
         'gyvl_offset': gyvl_offset, # gyvl位置
         'decal_data': decal_data, # 提取的涂装贴花数据
-        'paint_blocks': paint_blocks,  # 提取的车漆数据块，共34个
+        'decal_count': decal_count,  # 提取的贴花区域计数数据
+        'paint_blocks': paint_blocks,  # 提取的车漆数据块
         'unzipped_data': unzipped_data  # 完整解压数据
     }
 
     return info_dict
 
 if __name__ == '__main__':
-    path = r"E:\forza涂装测试\FM8_2533274963089594_2009_7482082447492911105 - 副本"
+    path = r"E:\FM7_2533274792458009_1525_7482104911669235713"
     raw_data = open(path, 'rb').read()
     unzip_data = unzip(raw_data)
 
@@ -163,5 +171,5 @@ if __name__ == '__main__':
 
     # print涂装信息
     for key, value in livery_info.items():
-        if key != 'unzipped_data':
+        if key not in ('decal_data', 'paint_blocks', 'unzipped_data'):
             print(f"{key}：{value}")
